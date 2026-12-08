@@ -29,7 +29,7 @@ if err != nil {
 	log.Fatal(err)
 }
 created, err := client.CreateJob(context.Background(), &tornado.CreateJobRequest{
-	URL: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+	URL: "https://www.youtube.com/watch?v=VIDEO_ID",
 })
 if err != nil {
 	log.Fatal(err)
@@ -64,7 +64,7 @@ case tornado.StatusCompleted:
 	fmt.Println("download URL:", job.S3URL) // signed URL, expires; keep its query string
 case tornado.StatusWarning:
 	if job.FailureKind == tornado.FailureAgeRestricted {
-		// Resubmit with the Cookies field of an age-verified account.
+		// Record the outcome: the video is restricted to signed-in adult viewers.
 	}
 	fmt.Println("content refused:", job.FailureKind, job.Error)
 case tornado.StatusFailed:
@@ -80,10 +80,10 @@ default: // Skipped, Cancelled, CancelledByAdmin
 
 ```go
 created, err := client.CreateJob(ctx, &tornado.CreateJobRequest{
-	URL:           "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+	URL:           "https://www.youtube.com/watch?v=VIDEO_ID",
 	Format:        "mp4",
 	MaxResolution: "1080",
-	Folder:        "music-videos",
+	Folder:        "webinars",
 	WebhookURL:    "https://example.com/webhooks/tornado",
 	Clips: []tornado.ClipRange{
 		{ClipStart: "00:00:10", ClipEnd: "00:00:40"},
@@ -116,8 +116,8 @@ fmt.Println(batch.Status, batch.CompletedEpisodes, batch.FailedEpisodes, batch.S
 ```go
 resp, err := client.CreateBulkJobs(ctx, &tornado.BulkRequest{
 	Jobs: []tornado.BulkJob{
-		{URL: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", Filename: "first"},
-		{URL: "https://www.youtube.com/watch?v=9bZkp7q19f0"},
+		{URL: "https://www.youtube.com/watch?v=VIDEO_ID", Filename: "first"},
+		{URL: "https://www.youtube.com/watch?v=VIDEO_ID_2"},
 	},
 	Folder: "my-downloads",
 	Format: "mp4",
@@ -237,6 +237,10 @@ Tests run against a local `httptest.Server`; they never call the real API.
 - [YouTube downloader API](https://tornadoapi.io/youtube-downloader-api)
 - [Documentation](https://docs.tornadoapi.io)
 - [Source code](https://github.com/Velys-Software/tornado-go-sdk)
+
+## Content and rights
+
+Only submit content you own, have licensed, or are otherwise authorized to use. A public URL does not grant the right to copy or reuse its content. Use of the API is subject to the [Terms of Service](https://tornadoapi.io/terms) and the [Acceptable Use Policy](https://tornadoapi.io/acceptable-use). Rights holders can report content at [tornadoapi.io/notice-and-takedown](https://tornadoapi.io/notice-and-takedown).
 
 ## License
 
