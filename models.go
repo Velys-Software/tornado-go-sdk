@@ -470,6 +470,10 @@ type BulkResponse struct {
 	// not be enqueued.
 	TotalJobs int      `json:"total_jobs"`
 	JobIDs    []string `json:"job_ids"`
+	// RejectedJobs holds the positions in the submitted Jobs (from 0) of the
+	// items that could not be queued; submit them again. Empty when every
+	// item was accepted.
+	RejectedJobs []int `json:"rejected_jobs,omitempty"`
 }
 
 // BatchStatus is the status of a playlist, channel or show batch.

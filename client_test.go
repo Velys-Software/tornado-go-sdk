@@ -162,6 +162,46 @@ func TestRedirectToAnotherHostDropsKey(t *testing.T) {
 	}
 }
 
+// schemeSwitch serves both schemes on one address: the TLS server redirects
+// to its own host in plain HTTP, which this transport answers itself.
+type schemeSwitch struct {
+	https http.RoundTripper
+	plain func(*http.Request)
+}
+
+func (s schemeSwitch) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Scheme == "https" {
+		return s.https.RoundTrip(r)
+	}
+	s.plain(r)
+	rec := httptest.NewRecorder()
+	writeJSON(rec, 200, `{"client_name":"x","usage_count":0,"storage_usage_gb":0}`)
+	return rec.Result(), nil
+}
+
+func TestRedirectFromHTTPSToHTTPDropsKey(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://"+r.Host+"/usage", http.StatusFound)
+	}))
+	defer srv.Close()
+	plainCalls, gotKey := 0, ""
+	httpClient := srv.Client()
+	httpClient.Transport = schemeSwitch{https: httpClient.Transport, plain: func(r *http.Request) {
+		plainCalls++
+		gotKey = r.Header.Get("x-api-key")
+	}}
+	c, err := NewClient(testKey, WithBaseURL(srv.URL), WithHTTPClient(httpClient))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.GetUsage(ctxT(t)); err != nil {
+		t.Fatal(err)
+	}
+	if plainCalls != 1 || gotKey != "" {
+		t.Fatalf("plain HTTP calls: %d, key sent in clear: %t", plainCalls, gotKey != "")
+	}
+}
+
 func TestRedirectOnSameHostKeepsKey(t *testing.T) {
 	_, c := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/usage" {

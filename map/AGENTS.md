@@ -25,9 +25,9 @@ Relevés sur `main` le 2026-12-05. Univers : `live` actif, `leftover` résiduel,
 | job-status | Statuts d'un job et statuts terminaux | live | `models.go:10` |
 | wait | Attente d'un job ou d'un lot jusqu'à un statut terminal | live | `jobs.go:127`, `:155`, `batch.go:82` |
 | bulk | Création de plusieurs jobs en une requête | live | `batch.go:15`, `models.go:442` |
-| batch | Lot : lecture, renommage, démarrage | live | `batch.go:31`, `:45`, `:65`, `models.go:489` |
+| batch | Lot : lecture, renommage, démarrage | live | `batch.go:31`, `:45`, `:65`, `models.go:493` |
 | metadata | Métadonnées d'une URL, Short YouTube, vidéo d'émission Spotify | live | `metadata.go:15`, `:28`, `:42` |
-| usage | Consommation du compte | live | `metadata.go:55`, `models.go:576` |
+| usage | Consommation du compte | live | `metadata.go:55`, `models.go:580` |
 | storage | Destination de stockage portée par le job ou par le compte | live | `models.go:79`, `:99` |
 | errors | Hiérarchie des erreurs par statut HTTP | live | `errors.go:41`, `:85` |
 | retry | Nouvelles tentatives sur 429 et 5xx | live | `client.go:80`, `:90` |

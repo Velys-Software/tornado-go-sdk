@@ -9,6 +9,17 @@ import (
 	"time"
 )
 
+func TestCreateBulkJobsReportsRejectedItems(t *testing.T) {
+	_, c := newFakeAPI(t, jsonHandler(201, `{"batch_id":"b","total_jobs":1,"job_ids":["j"],"rejected_jobs":[1]}`))
+	resp, err := c.CreateBulkJobs(ctxT(t), &BulkRequest{Jobs: []BulkJob{{URL: "https://youtu.be/a"}, {URL: "https://youtu.be/b"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.RejectedJobs) != 1 || resp.RejectedJobs[0] != 1 {
+		t.Fatalf("rejected jobs lost: %+v", resp)
+	}
+}
+
 func TestCreateBulkJobs(t *testing.T) {
 	f, c := newFakeAPI(t, jsonHandler(201, `{
 		"batch_id": "550e8400-e29b-41d4-a716-446655440001",

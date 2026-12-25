@@ -64,7 +64,7 @@ func WithBaseURL(baseURL string) Option {
 
 // WithHTTPClient sets the *http.Client used to send requests. The client is
 // copied: its redirect policy is wrapped so the API key is never forwarded
-// to another host.
+// to another host, nor in clear after HTTPS.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(c *Client) { c.httpClient = hc }
 }
@@ -156,7 +156,7 @@ func validHeaderValue(v string) bool {
 }
 
 // guardRedirects returns a copy of hc whose redirect policy drops the API
-// key when a redirect leaves the original host.
+// key when a redirect leaves the original host or drops HTTPS.
 func guardRedirects(hc *http.Client) *http.Client {
 	var cp http.Client
 	if hc != nil {
@@ -164,8 +164,12 @@ func guardRedirects(hc *http.Client) *http.Client {
 	}
 	next := cp.CheckRedirect
 	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
-			req.Header.Del(apiKeyHeader)
+		if len(via) > 0 {
+			from, to := via[0].URL, req.URL
+			downgraded := from.Scheme == "https" && to.Scheme != "https"
+			if downgraded || !strings.EqualFold(to.Host, from.Host) {
+				req.Header.Del(apiKeyHeader)
+			}
 		}
 		if next != nil {
 			return next(req, via)
