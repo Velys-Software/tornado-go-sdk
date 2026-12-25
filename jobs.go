@@ -14,11 +14,14 @@ import (
 //
 // For a single video the response carries JobID. For a Spotify show, a
 // YouTube playlist (list=PL…, UU…, OL…) or a YouTube channel, the API creates
-// a batch and the response carries BatchID instead; check IsBatch.
+// a batch and the response carries BatchID instead; check IsBatch. Listing a
+// large one can take minutes: see WithTimeout. Beyond about 2 minutes a gateway
+// can answer 5xx while the batch is still created.
 //
 // The request is retried on 429 only: a 5xx is returned as is, because the
 // API documents that it can follow a successful write. Check your jobs with
-// ListJobs before submitting again.
+// ListJobs before submitting again. The same holds when the API confirmed the
+// creation but its answer was cut: the error then says that the ID was lost.
 func (c *Client) CreateJob(ctx context.Context, req *CreateJobRequest) (*CreateJobResponse, error) {
 	if req == nil || req.URL == "" {
 		return nil, errors.New("tornado: CreateJobRequest.URL is required")
@@ -69,13 +72,25 @@ func (c *Client) ListJobs(ctx context.Context, params *ListJobsParams) (*JobList
 // cancelled while downloading is billed for the data already downloaded.
 // The response status is "cancelling" for an in-flight job: poll it to
 // read its final status.
+//
+// If the answer of an attempt is lost and the next one is refused with 400, the
+// job is read: a Cancelled one is reported as a success, not as an error.
 func (c *Client) CancelJob(ctx context.Context, jobID string) (*CancelJobResponse, error) {
 	id, err := escapeID("job", jobID)
 	if err != nil {
 		return nil, err
 	}
 	var out CancelJobResponse
-	if err := c.do(ctx, call{method: http.MethodDelete, path: "/jobs/" + id, idempotent: true}, &out); err != nil {
+	cl := call{method: http.MethodDelete, path: "/jobs/" + id, idempotent: true}
+	cl.refusedAgain = func(refusal, _ error) error {
+		job, err := c.GetJob(ctx, jobID)
+		if err != nil || job.Status != StatusCancelled {
+			return refusal
+		}
+		out = CancelJobResponse{Message: "Job already cancelled by an earlier attempt", JobID: jobID, Status: "cancelled"}
+		return nil
+	}
+	if err := c.do(ctx, cl, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -101,12 +116,17 @@ func (c *Client) RetryJob(ctx context.Context, jobID string) (*RetryJobResponse,
 // Pass the job's original inline storage for a job created with inline
 // S3-compatible credentials; pass nil for a job delivered to a saved
 // destination.
+//
+// If the answer of an attempt is lost and the next one is refused with 400
+// ("no file to delete"), the first failure is returned: the file is probably
+// deleted already.
 func (c *Client) DeleteJobFile(ctx context.Context, jobID string, storage *InlineStorage) (*DeleteFileResponse, error) {
 	id, err := escapeID("job", jobID)
 	if err != nil {
 		return nil, err
 	}
 	cl := call{method: http.MethodDelete, path: "/jobs/" + id + "/file", idempotent: true}
+	cl.refusedAgain = func(_, first error) error { return first }
 	if storage != nil {
 		cl.body = struct {
 			Storage *InlineStorage `json:"storage"`
@@ -129,8 +149,8 @@ type WaitOptions struct {
 	// 2 to 5 seconds).
 	PollInterval time.Duration
 	// Timeout bounds the whole wait. Zero means no limit other than the
-	// context. When it elapses the error wraps ErrWaitTimeout; the job is
-	// not cancelled.
+	// context; a negative value has already elapsed. When it elapses the
+	// error wraps ErrWaitTimeout; the job is not cancelled.
 	Timeout time.Duration
 }
 
@@ -178,7 +198,7 @@ func (c *Client) poll(ctx context.Context, opts *WaitOptions, check func(context
 	}
 	interval, timeout := opts.values()
 	pctx := ctx
-	if timeout > 0 {
+	if timeout != 0 {
 		var cancel context.CancelFunc
 		pctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,7 +16,7 @@ import (
 )
 
 // Version is the version of this SDK.
-const Version = "0.1.0"
+const Version = "0.1.1"
 
 // UserAgent is sent with every request. The API sits behind a Cloudflare
 // rule that refuses requests without a recognisable User-Agent
@@ -63,8 +64,9 @@ func WithBaseURL(baseURL string) Option {
 }
 
 // WithHTTPClient sets the *http.Client used to send requests. The client is
-// copied: its redirect policy is wrapped so the API key is never forwarded
-// to another host.
+// copied: its redirect policy is wrapped so that a redirect to another origin
+// (scheme, host and port), or one that would turn a write into a GET, is not
+// followed but returned as an *APIError. HTTP to HTTPS on one host is followed.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(c *Client) { c.httpClient = hc }
 }
@@ -155,8 +157,9 @@ func validHeaderValue(v string) bool {
 	return true
 }
 
-// guardRedirects returns a copy of hc whose redirect policy drops the API
-// key when a redirect leaves the original host.
+// guardRedirects returns a copy of hc that follows a redirect only to where
+// the API key was given for, and with the same method. Otherwise the caller
+// gets the 3xx as an *APIError.
 func guardRedirects(hc *http.Client) *http.Client {
 	var cp http.Client
 	if hc != nil {
@@ -164,8 +167,10 @@ func guardRedirects(hc *http.Client) *http.Client {
 	}
 	next := cp.CheckRedirect
 	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
-			req.Header.Del(apiKeyHeader)
+		// Following with another method would report a write as done after a
+		// mere GET.
+		if !trustedRedirect(via[0].URL, req.URL) || req.Method != via[0].Method {
+			return http.ErrUseLastResponse
 		}
 		if next != nil {
 			return next(req, via)
@@ -176,6 +181,29 @@ func guardRedirects(hc *http.Client) *http.Client {
 		return nil
 	}
 	return &cp
+}
+
+// trustedRedirect reports whether to has the origin of from, or is the same
+// host upgraded to HTTPS. Every route needs the API key, so a redirect that
+// may not carry it has no useful answer.
+func trustedRedirect(from, to *url.URL) bool {
+	if !strings.EqualFold(from.Hostname(), to.Hostname()) {
+		return false
+	}
+	if from.Scheme == "http" && to.Scheme == "https" {
+		return true
+	}
+	return from.Scheme == to.Scheme && effectivePort(from) == effectivePort(to)
+}
+
+func effectivePort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	if u.Scheme == "https" {
+		return "443"
+	}
+	return "80"
 }
 
 func sleepContext(ctx context.Context, d time.Duration) error {
@@ -199,12 +227,16 @@ type call struct {
 	query  url.Values
 	body   any
 	// idempotent requests are retried on 5xx and on transport errors.
-	// Every request is retried on 429.
+	// Every request is retried on 429. The others create jobs.
 	idempotent bool
+	// refusedAgain, if set, decides the result of a 400 that follows a first
+	// failure after which the API may have done the work: the 400 can then
+	// mean "already done".
+	refusedAgain func(refusal, first error) error
 }
 
 // do sends the request, retries it when allowed and decodes a 2xx JSON
-// response into out (if out is non-nil).
+// response into out.
 func (c *Client) do(ctx context.Context, cl call, out any) error {
 	if ctx == nil {
 		return errors.New("tornado: nil context")
@@ -221,8 +253,22 @@ func (c *Client) do(ctx context.Context, cl call, out any) error {
 		target += "?" + cl.query.Encode()
 	}
 
+	var first error // first failure after which the API may have done the work
 	for attempt := 0; ; attempt++ {
 		resp, body, err := c.send(ctx, cl.method, target, payload)
+		confirmed := resp != nil && resp.StatusCode >= 200 && resp.StatusCode < 300
+		if confirmed && (err == nil || !cl.idempotent) {
+			if err == nil {
+				err = decode(resp, body, out)
+			}
+			if err == nil {
+				return nil
+			}
+			if !cl.idempotent {
+				err = fmt.Errorf("the job was created, but its ID was lost; look for it with ListJobs before sending again: %w", err)
+			}
+			return fmt.Errorf("tornado: %s %s: %w", cl.method, cl.path, err)
+		}
 		if err != nil {
 			err = fmt.Errorf("tornado: %s %s: %w", cl.method, cl.path, err)
 			if ctx.Err() != nil || !cl.idempotent || attempt >= c.maxRetries {
@@ -231,23 +277,19 @@ func (c *Client) do(ctx context.Context, cl call, out any) error {
 			if werr := c.wait(ctx, c.backoff(attempt)); werr != nil {
 				return abandoned(ctx, err)
 			}
+			if first == nil && !neverSent(err) {
+				first = err
+			}
 			continue
 		}
 
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			if out == nil {
-				return nil
-			}
-			if len(bytes.TrimSpace(body)) == 0 {
-				return fmt.Errorf("tornado: %s %s: empty response body (HTTP %d)", cl.method, cl.path, resp.StatusCode)
-			}
-			if err := json.Unmarshal(body, out); err != nil {
-				return fmt.Errorf("tornado: %s %s: decode response: %w", cl.method, cl.path, err)
-			}
-			return nil
-		}
-
 		apiErr := newAPIError(resp, cl.method, cl.path, body, c.apiKey, c.now())
+		if resp.StatusCode == http.StatusBadRequest && first != nil && cl.refusedAgain != nil {
+			return cl.refusedAgain(apiErr, first)
+		}
+		if resp.StatusCode >= 500 && first == nil {
+			first = apiErr
+		}
 		if attempt >= c.maxRetries || !retryableStatus(resp.StatusCode, cl.idempotent) {
 			return apiErr
 		}
@@ -263,6 +305,23 @@ func (c *Client) do(ctx context.Context, cl call, out any) error {
 	}
 }
 
+// decode reads a complete 2xx response into out.
+func decode(resp *http.Response, body []byte, out any) error {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return fmt.Errorf("empty response body (HTTP %d)", resp.StatusCode)
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+		return fmt.Errorf("decode response: %w", err)
+	}
+	return nil
+}
+
+// neverSent reports whether err means that no connection was opened.
+func neverSent(err error) bool {
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "dial"
+}
+
 // abandoned returns err, wrapped with the context error when the context
 // ended during a retry wait, so errors.Is(err, context.Canceled) holds.
 func abandoned(ctx context.Context, err error) error {
@@ -272,7 +331,8 @@ func abandoned(ctx context.Context, err error) error {
 	return err
 }
 
-// send performs a single HTTP attempt and reads the whole response body.
+// send performs a single HTTP attempt and reads the whole response body. The
+// response is returned with the error when only its body could not be read.
 func (c *Client) send(ctx context.Context, method, target string, payload []byte) (*http.Response, []byte, error) {
 	attemptCtx := ctx
 	if c.timeout > 0 {
@@ -302,10 +362,10 @@ func (c *Client) send(ctx context.Context, method, target string, payload []byte
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return nil, nil, fmt.Errorf("read response body: %w", err)
+		return resp, nil, fmt.Errorf("read response body: %w", err)
 	}
 	if len(body) > maxResponseBytes {
-		return nil, nil, fmt.Errorf("response body larger than %d bytes", maxResponseBytes)
+		return resp, nil, fmt.Errorf("response body larger than %d bytes", maxResponseBytes)
 	}
 	return resp, body, nil
 }
@@ -351,6 +411,10 @@ func (c *Client) wait(ctx context.Context, d time.Duration) error {
 func escapeID(kind, id string) (string, error) {
 	if strings.TrimSpace(id) == "" {
 		return "", fmt.Errorf("tornado: %s ID is empty", kind)
+	}
+	if id == "." || id == ".." {
+		// Escaping leaves dots as they are: the URL could lead to another route.
+		return "", fmt.Errorf("tornado: %s ID is invalid", kind)
 	}
 	return url.PathEscape(id), nil
 }
