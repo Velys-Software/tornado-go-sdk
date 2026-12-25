@@ -1,5 +1,7 @@
 # Tornado API Go SDK
 
+Every method, option and default: [REFERENCE.md](https://github.com/Velys-Software/tornado-go-sdk/blob/main/REFERENCE.md).
+
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 The official Go client for the [Tornado API](https://tornadoapi.io). Send a YouTube or Spotify URL; the video or audio file is delivered to your own cloud storage.
