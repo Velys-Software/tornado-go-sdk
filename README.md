@@ -14,7 +14,7 @@ The SDK uses only the Go standard library. Every method takes a `context.Context
 Requires Go 1.22 or later. The module is fetched straight from this GitHub repository:
 
 ```bash
-go get github.com/Velys-Software/tornado-go-sdk@v0.1.0
+go get github.com/Velys-Software/tornado-go-sdk@v0.1.1
 ```
 
 ```go
@@ -98,6 +98,8 @@ created, err := client.CreateJob(ctx, &tornado.CreateJobRequest{
 
 **Playlists, channels and shows.** If the URL is a YouTube playlist (`list=PL…`, `UU…`, `OL…`), a YouTube channel or a Spotify show, the API creates a batch with one job per item. Check `created.IsBatch()`, then follow the batch with `GetBatch` / `WaitForBatch` or each job of `created.JobIDs()`. A `list=RD…` radio URL is treated as a single video, but stripping `list=` from URLs you only meant as single videos avoids surprises.
 
+Listing a large playlist, channel or show can take minutes. Give the call more time with a client created with `tornado.WithTimeout(2*time.Minute)`. Beyond about 2 minutes, a gateway can answer 5xx while the batch is still created: after a timeout or a 5xx, look for its jobs with `ListJobs` before you send the URL again, or you may pay for two batches.
+
 ```go
 show, err := client.CreateJob(ctx, &tornado.CreateJobRequest{
 	URL:    "https://open.spotify.com/show/7iQXmUT7XGuZSzAMjoNWlX",
@@ -111,17 +113,32 @@ batch, err := client.WaitForBatch(ctx, show.BatchID, &tornado.WaitOptions{PollIn
 fmt.Println(batch.Status, batch.CompletedEpisodes, batch.FailedEpisodes, batch.SkippedEpisodes)
 ```
 
-**Bulk.** Up to 100 URLs sharing the same options in one request (direct API keys only). The returned `BatchID` only groups the jobs; follow each ID with `GetJob`.
+**Bulk.** Up to 100 URLs sharing the same options in one request (direct API keys only). The returned `BatchID` only groups the jobs; follow each ID with `GetJob`. The API can accept only part of the list, without an error: `RejectedJobs` holds the positions of the items it could not queue, to submit again.
 
 ```go
-resp, err := client.CreateBulkJobs(ctx, &tornado.BulkRequest{
+bulk := &tornado.BulkRequest{
 	Jobs: []tornado.BulkJob{
 		{URL: "https://www.youtube.com/watch?v=VIDEO_ID", Filename: "first"},
 		{URL: "https://www.youtube.com/watch?v=VIDEO_ID_2"},
 	},
 	Folder: "my-downloads",
 	Format: "mp4",
-})
+}
+resp, err := client.CreateBulkJobs(ctx, bulk)
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println(resp.TotalJobs, "jobs:", resp.JobIDs)
+
+if len(resp.RejectedJobs) > 0 {
+	again := *bulk
+	again.Jobs = nil
+	for _, i := range resp.RejectedJobs {
+		fmt.Println("rejected:", bulk.Jobs[i].URL)
+		again.Jobs = append(again.Jobs, bulk.Jobs[i])
+	}
+	resp, err = client.CreateBulkJobs(ctx, &again) // can reject items too
+}
 ```
 
 ## Other calls
@@ -138,6 +155,8 @@ resp, err := client.CreateBulkJobs(ctx, &tornado.BulkRequest{
 | `IsShort(ctx, url)` | `POST /is-short` |
 | `SpotifyShowHasVideo(ctx, showID)` | `GET /spotify/show/{id}/hasVideo` |
 | `GetUsage(ctx)` | `GET /usage` |
+
+Two notices describe a job that succeeded with a difference. `ReencodingNotice` (creation responses, job and webhook): the requested conversion is not applied. `ContentNotice` (job and `job_completed` webhook): the file does not start at the beginning of the video.
 
 `Job.Raw` keeps the JSON received, for fields the SDK does not model yet.
 
@@ -203,8 +222,9 @@ if errors.As(err, &apiErr) {
 ## Retries and timeouts
 
 - Requests answered with **429** or **5xx** are retried up to 3 times with a growing, jittered delay (250 to 500 ms before the first retry, doubling each time, capped at 60 s). A `Retry-After` header, or a `retry_after` field in the JSON body, replaces the computed delay. When the advice is longer than the cap, or than the time left in the context, the error is returned at once with `RetryAfter` set.
-- **Job creation** (`CreateJob`, `CreateBulkJobs`, `RetryJob`) is retried on 429 only. The API documents that a 5xx on admission can follow a write whose acknowledgement was lost, so a blind retry could create a duplicate job. On a 5xx, check `ListJobs` before submitting again.
+- **Job creation** (`CreateJob`, `CreateBulkJobs`, `RetryJob`) is retried on 429 only. The API documents that a 5xx on admission can follow a write whose acknowledgement was lost, so a blind retry could create a duplicate job. On a 5xx, check `ListJobs` before submitting again. When the API confirmed the creation (2xx) but its answer was cut, the error says that the job was created and its ID lost.
 - Network errors are retried for every call except job creation.
+- When the answer to a `CancelJob` or `DeleteJobFile` is lost, the second attempt can get a 400 because the first one worked. `CancelJob` then reads the job and reports success if it is `Cancelled`; `DeleteJobFile` returns the first failure instead of the 400.
 - Each HTTP attempt is limited to 60 s; the context bounds the whole call.
 
 ```go
@@ -219,14 +239,15 @@ client, err := tornado.NewClient(apiKey,
 ## Security
 
 - The API key is never part of an error message; printing a `Client` with `fmt` shows `[REDACTED]`.
-- If a redirect leads to another host, or from HTTPS to HTTP, the `x-api-key` header is removed. A redirect that would send a request body there, or turn a `POST`, `PATCH` or `DELETE` into a `GET`, is not followed: it is returned as an `APIError` with its 3xx status.
-- Every request carries `User-Agent: tornado-sdk-go/0.1.0`.
+- A redirect is followed only within the origin of the base URL (scheme, host and port), or from HTTP to HTTPS on the same host. Any other redirect, and one that would turn a `POST`, `PATCH` or `DELETE` into a `GET`, is returned as an `APIError` with its 3xx status: nothing is sent to its target.
+- Every request carries `User-Agent: tornado-sdk-go/0.1.1`.
 
 ## Development
 
 ```bash
+gofmt -l .
 go vet ./...
-go test ./...
+go test -race ./...
 ```
 
 Tests run against a local `httptest.Server`; they never call the real API.

@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"time"
 
@@ -40,23 +41,58 @@ func Example() {
 	}
 }
 
+// Submit several videos, then submit again those the API could not queue.
 func ExampleClient_CreateBulkJobs() {
-	client, err := tornado.NewClient(os.Getenv("TORNADO_API_KEY"))
+	// A stand-in for the API, which rejects the second video of the first request.
+	answers := []string{
+		`{"batch_id":"batch-1","total_jobs":1,"job_ids":["job-1"],"rejected_jobs":[1]}`,
+		`{"batch_id":"batch-2","total_jobs":1,"job_ids":["job-2"]}`,
+	}
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		io.WriteString(w, answers[0])
+		answers = answers[1:]
+	}))
+	defer api.Close()
+
+	client, err := tornado.NewClient("sk_your_api_key", tornado.WithBaseURL(api.URL))
 	if err != nil {
 		log.Fatal(err)
 	}
-	resp, err := client.CreateBulkJobs(context.Background(), &tornado.BulkRequest{
+	ctx := context.Background()
+	bulk := &tornado.BulkRequest{
 		Jobs: []tornado.BulkJob{
 			{URL: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", Filename: "first"},
 			{URL: "https://www.youtube.com/watch?v=9bZkp7q19f0"},
 		},
 		Folder: "my-downloads",
 		Format: "mp4",
-	})
+	}
+	resp, err := client.CreateBulkJobs(ctx, bulk)
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println(resp.TotalJobs, "jobs:", resp.JobIDs)
+	fmt.Println(resp.TotalJobs, "job:", resp.JobIDs)
+
+	// Rejected videos are not an error: they are only listed here.
+	if len(resp.RejectedJobs) > 0 {
+		again := *bulk
+		again.Jobs = nil
+		for _, i := range resp.RejectedJobs {
+			fmt.Println("rejected:", i, bulk.Jobs[i].URL)
+			again.Jobs = append(again.Jobs, bulk.Jobs[i])
+		}
+		resp, err = client.CreateBulkJobs(ctx, &again)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(resp.TotalJobs, "job:", resp.JobIDs)
+	}
+
+	// Output:
+	// 1 job: [job-1]
+	// rejected: 1 https://www.youtube.com/watch?v=9bZkp7q19f0
+	// 1 job: [job-2]
 }
 
 func ExampleAPIError() {

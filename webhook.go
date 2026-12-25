@@ -207,18 +207,20 @@ type WebhookEvent struct {
 	Message string `json:"message,omitempty"`
 
 	// job_completed. Key is a storage key, not a download URL.
-	Key              string     `json:"key,omitempty"`
-	S3URL            string     `json:"s3_url,omitempty"`
-	Folder           string     `json:"folder,omitempty"`
-	Title            string     `json:"title,omitempty"`
-	Description      string     `json:"description,omitempty"`
-	ReleaseDate      string     `json:"release_date,omitempty"`
-	SubtitleKey      string     `json:"subtitle_key,omitempty"`
-	SubtitleURL      string     `json:"subtitle_url,omitempty"`
-	ThumbnailKey     string     `json:"thumbnail_key,omitempty"`
-	ThumbnailURL     string     `json:"thumbnail_url,omitempty"`
-	ClipFiles        []ClipFile `json:"clip_files,omitempty"`
-	ReencodingNotice string     `json:"reencoding_notice,omitempty"`
+	Key              string         `json:"key,omitempty"`
+	S3URL            string         `json:"s3_url,omitempty"`
+	Folder           string         `json:"folder,omitempty"`
+	Title            string         `json:"title,omitempty"`
+	Description      string         `json:"description,omitempty"`
+	ReleaseDate      string         `json:"release_date,omitempty"`
+	Channel          string         `json:"channel,omitempty"`
+	SubtitleKey      string         `json:"subtitle_key,omitempty"`
+	SubtitleURL      string         `json:"subtitle_url,omitempty"`
+	ThumbnailKey     string         `json:"thumbnail_key,omitempty"`
+	ThumbnailURL     string         `json:"thumbnail_url,omitempty"`
+	ClipFiles        []ClipFile     `json:"clip_files,omitempty"`
+	ReencodingNotice string         `json:"reencoding_notice,omitempty"`
+	ContentNotice    *ContentNotice `json:"content_notice,omitempty"`
 
 	// job_failed and job_warning.
 	Error       string   `json:"error,omitempty"`

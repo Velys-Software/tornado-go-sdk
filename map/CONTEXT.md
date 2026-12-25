@@ -13,7 +13,7 @@ Tout le code de la bibliothèque est actif. Les tests et exemples ne sont pas li
 | Nom | Sens 1 | Sens 2 |
 |---|---|---|
 | Authentification d'un webhook | Clé partagée `X-Tornado-Webhook-Key` comparée : `webhook.go:39` | Signature `X-Tornado-Signature` (`t=…,v1=…`) sur le corps brut : `webhook.go:70`, `:122` |
-| Événement | Événement de job (`completed`, `failed`, `progress`…) : `webhook.go:201` | Événement d'organisation : `webhook.go:270` |
+| Événement | Événement de job (`completed`, `failed`, `progress`…) : `webhook.go:201` | Événement d'organisation : `webhook.go:272` |
 
 ## Frontières
 
