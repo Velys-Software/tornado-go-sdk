@@ -129,8 +129,8 @@ type WaitOptions struct {
 	// 2 to 5 seconds).
 	PollInterval time.Duration
 	// Timeout bounds the whole wait. Zero means no limit other than the
-	// context. When it elapses the error wraps ErrWaitTimeout; the job is
-	// not cancelled.
+	// context; a negative value has already elapsed. When it elapses the
+	// error wraps ErrWaitTimeout; the job is not cancelled.
 	Timeout time.Duration
 }
 
@@ -178,7 +178,7 @@ func (c *Client) poll(ctx context.Context, opts *WaitOptions, check func(context
 	}
 	interval, timeout := opts.values()
 	pctx := ctx
-	if timeout > 0 {
+	if timeout != 0 {
 		var cancel context.CancelFunc
 		pctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()

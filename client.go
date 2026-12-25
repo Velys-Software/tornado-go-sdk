@@ -64,7 +64,8 @@ func WithBaseURL(baseURL string) Option {
 
 // WithHTTPClient sets the *http.Client used to send requests. The client is
 // copied: its redirect policy is wrapped so the API key is never forwarded
-// to another host, nor in clear after HTTPS.
+// to another host, nor in clear after HTTPS. A redirect that would send a
+// request body there, or turn a write into a GET, is returned as an *APIError.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(c *Client) { c.httpClient = hc }
 }
@@ -156,7 +157,9 @@ func validHeaderValue(v string) bool {
 }
 
 // guardRedirects returns a copy of hc whose redirect policy drops the API
-// key when a redirect leaves the original host or drops HTTPS.
+// key when a redirect leaves the original host or drops HTTPS. A redirect
+// that would send a request body there, or change the method, is not followed:
+// the caller gets the 3xx as an *APIError.
 func guardRedirects(hc *http.Client) *http.Client {
 	var cp http.Client
 	if hc != nil {
@@ -167,8 +170,16 @@ func guardRedirects(hc *http.Client) *http.Client {
 		if len(via) > 0 {
 			from, to := via[0].URL, req.URL
 			downgraded := from.Scheme == "https" && to.Scheme != "https"
+			// Following would report a write as done after a mere GET.
+			if req.Method != via[0].Method {
+				return http.ErrUseLastResponse
+			}
 			if downgraded || !strings.EqualFold(to.Host, from.Host) {
 				req.Header.Del(apiKeyHeader)
+				// The body can carry storage credentials and cookies.
+				if req.Body != nil {
+					return http.ErrUseLastResponse
+				}
 			}
 		}
 		if next != nil {
@@ -355,6 +366,10 @@ func (c *Client) wait(ctx context.Context, d time.Duration) error {
 func escapeID(kind, id string) (string, error) {
 	if strings.TrimSpace(id) == "" {
 		return "", fmt.Errorf("tornado: %s ID is empty", kind)
+	}
+	if id == "." || id == ".." {
+		// Escaping leaves dots as they are: the URL could lead to another route.
+		return "", fmt.Errorf("tornado: %s ID is invalid", kind)
 	}
 	return url.PathEscape(id), nil
 }

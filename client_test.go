@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -217,6 +218,86 @@ func TestRedirectOnSameHostKeepsKey(t *testing.T) {
 	if _, err := c.GetUsage(ctxT(t)); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestRedirectNeverTurnsAWriteIntoARead(t *testing.T) {
+	calls := map[string]func(*Client) error{
+		"CreateJob": func(c *Client) error {
+			_, err := c.CreateJob(ctxT(t), &CreateJobRequest{URL: "https://youtu.be/x"})
+			return err
+		},
+		"CancelJob": func(c *Client) error {
+			_, err := c.CancelJob(ctxT(t), "j1")
+			return err
+		},
+		"StartBatch": func(c *Client) error {
+			_, err := c.StartBatch(ctxT(t), "b1")
+			return err
+		},
+	}
+	for name, fn := range calls {
+		for _, status := range []int{301, 302, 303} {
+			f, c := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasPrefix(r.URL.Path, "/v2/") {
+					http.Redirect(w, r, "/v2"+r.URL.Path, status)
+					return
+				}
+				writeJSON(w, 200, `{"jobs":[],"total":0,"id":"j1","status":"Processing"}`)
+			})
+			err := fn(c)
+			if err == nil {
+				t.Errorf("%s: success reported after a %d, but the server only saw a GET", name, status)
+			} else if got := asAPIError(t, err).StatusCode; got != status {
+				t.Errorf("%s: status %d, want %d", name, got, status)
+			}
+			if n := len(f.requests()); n != 1 {
+				t.Errorf("%s: %d requests after a %d, want 1", name, n, status)
+			}
+		}
+	}
+}
+
+func TestRedirectToAnotherHostNeverSendsBody(t *testing.T) {
+	for _, status := range []int{307, 308} {
+		otherCalls, gotBody := 0, ""
+		other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			otherCalls, gotBody = otherCalls+1, string(b)
+			writeJSON(w, 201, `{"job_id":"j1"}`)
+		}))
+		defer other.Close()
+		_, c := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, other.URL+"/jobs", status)
+		})
+		_, err := c.CreateJob(ctxT(t), &CreateJobRequest{URL: "https://youtu.be/x", Cookies: "secret-cookie"})
+		if otherCalls != 0 {
+			t.Errorf("%d: the other host received %s", status, gotBody)
+		}
+		if err == nil {
+			t.Errorf("%d: expected an error", status)
+		} else if got := asAPIError(t, err).StatusCode; got != status {
+			t.Errorf("status %d, want %d", got, status)
+		}
+	}
+}
+
+func TestRedirectOnSameHostResendsBody(t *testing.T) {
+	f, c := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/jobs" {
+			http.Redirect(w, r, "/v2/jobs", http.StatusPermanentRedirect)
+			return
+		}
+		writeJSON(w, 201, `{"job_id":"j1"}`)
+	})
+	created, err := c.CreateJob(ctxT(t), &CreateJobRequest{URL: "https://youtu.be/x"})
+	if err != nil || created.JobID != "j1" {
+		t.Fatalf("got %+v, %v", created, err)
+	}
+	last := f.requests()[1]
+	if last.Method != "POST" || last.Header.Get("x-api-key") != testKey {
+		t.Fatalf("redirected request: %s, key kept: %t", last.Method, last.Header.Get("x-api-key") == testKey)
+	}
+	assertJSONEqual(t, last.Body, `{"url":"https://youtu.be/x"}`)
 }
 
 func TestPerAttemptTimeout(t *testing.T) {

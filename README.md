@@ -52,7 +52,7 @@ job, err := client.WaitForJob(ctx, created.JobID, &tornado.WaitOptions{
 if errors.Is(err, tornado.ErrWaitTimeout) {
 	// The job keeps running on the server. Poll it again later;
 	// resubmitting would download (and bill) the same data again.
-	log.Printf("still %s", job.Status)
+	log.Printf("job %s is not finished yet", created.JobID)
 	return
 }
 if err != nil {
@@ -219,7 +219,7 @@ client, err := tornado.NewClient(apiKey,
 ## Security
 
 - The API key is never part of an error message; printing a `Client` with `fmt` shows `[REDACTED]`.
-- If a redirect leads to another host, the `x-api-key` header is removed.
+- If a redirect leads to another host, or from HTTPS to HTTP, the `x-api-key` header is removed. A redirect that would send a request body there, or turn a `POST`, `PATCH` or `DELETE` into a `GET`, is not followed: it is returned as an `APIError` with its 3xx status.
 - Every request carries `User-Agent: tornado-sdk-go/0.1.0`.
 
 ## Development

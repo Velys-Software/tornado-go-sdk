@@ -250,7 +250,8 @@ func (r *CreateJobResponse) JobIDs() []string {
 type Failure struct {
 	Kind    string `json:"kind"`
 	Message string `json:"message"`
-	// DetectedBy: precheck, native, destination or worker.
+	// DetectedBy is the stage that found the failure, for example precheck,
+	// destination or worker.
 	DetectedBy string `json:"detected_by,omitempty"`
 	// AllowedCountries and BlockedCountries are ISO codes (geo_blocked only).
 	AllowedCountries []string `json:"allowed_countries,omitempty"`
