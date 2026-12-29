@@ -137,7 +137,7 @@ The main fields of `Job` are:
 | `SubtitleURL` | Delivery URL of the subtitles |
 | `ThumbnailURL` | Delivery URL of the thumbnail |
 | `ClipFiles` | One entry per clip, in request order |
-| `ContentNotice` | Set when the file does not start at the beginning of the video |
+| `ContentNotice` | Set on a full-video job whose file starts later than the video, because the first part of a live replay could not be retrieved |
 | `ReencodingNotice` | Set when the file was delivered without the conversion asked for |
 | `FileSize` | Size of the delivered file, in bytes |
 | `Error` | Human-readable reason; the text can change |
@@ -229,7 +229,7 @@ When the API accepted a creation but the answer was cut or could not be read, no
 
 When the answer to `CancelJob` or `DeleteJobFile` is lost, the next attempt can get a 400 because the first one worked. `CancelJob` then reads the job once and succeeds if it is `Cancelled`. `DeleteJobFile` returns the first failure, not the misleading 400.
 
-Redirects are followed, up to 10, only within the same origin (scheme, host and port), or from HTTP to HTTPS on the same host. Any other redirect, and one that would change the method of the request, is returned as an `*APIError` with its 3xx status. Nothing is sent to its target. A custom `http.Client` keeps its own `CheckRedirect` rule for the redirects that are allowed.
+Redirects are followed, up to 9, only within the same origin (scheme, host and port), or from HTTP to HTTPS on the same host. Any other redirect, and one that would change the method of the request, is returned as an `*APIError` with its 3xx status. Nothing is sent to its target. A custom `http.Client` keeps its own `CheckRedirect` rule for the redirects that are allowed.
 
 A response body is limited to 64 MiB.
 
@@ -365,4 +365,4 @@ Tests use a local `httptest.Server` and never call the real API. `example_test.g
 
 ## Publishing
 
-A Go module is published by its Git tag: such as `v0.1.1`. Change the constant `Version` in `client.go`, run the checks, then create the new tag. An existing tag must not be moved, because Go module proxies keep the first content they see. The repository contains no release automation.
+A Go module is published by its Git tag, such as `v0.1.1`. Change the constant `Version` in `client.go`, run the checks, then create the new tag. An existing tag must not be moved, because Go module proxies keep the first content they see. The repository contains no release automation.
