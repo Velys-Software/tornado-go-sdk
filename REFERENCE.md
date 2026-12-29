@@ -1,6 +1,6 @@
 # Tornado Go SDK reference
 
-Describes version 0.1.0 of the SDK.
+Describes version 0.1.1 of the SDK.
 
 This page lists the main types and methods of the SDK. For a guided introduction, read the [README](README.md). For the meaning of every API field, read the [API documentation](https://docs.tornadoapi.io).
 
@@ -23,14 +23,14 @@ This page lists the main types and methods of the SDK. For a guided introduction
 ## Installation
 
 ```bash
-go get github.com/Velys-Software/tornado-go-sdk@v0.1.0
+go get github.com/Velys-Software/tornado-go-sdk@v0.1.1
 ```
 
 ```go
 import tornado "github.com/Velys-Software/tornado-go-sdk"
 ```
 
-- Package `tornado`, version 0.1.0, Go 1.22 or later.
+- Package `tornado`, version 0.1.1, Go 1.22 or later.
 - Standard library only.
 
 ## Client and options
@@ -137,6 +137,8 @@ The main fields of `Job` are:
 | `SubtitleURL` | Delivery URL of the subtitles |
 | `ThumbnailURL` | Delivery URL of the thumbnail |
 | `ClipFiles` | One entry per clip, in request order |
+| `ContentNotice` | Set on a full-video job whose file starts later than the video, because the first part of a live replay could not be retrieved |
+| `ReencodingNotice` | Set when the file was delivered without the conversion asked for |
 | `FileSize` | Size of the delivered file, in bytes |
 | `Error` | Human-readable reason; the text can change |
 | `ErrorType` | `error` or `warning` |
@@ -174,13 +176,13 @@ Constants: `StatusPending`, `StatusProcessing`, `StatusCompleted`, `StatusFailed
 | `PollInterval` | 3 seconds (`DefaultPollInterval`), for jobs and batches |
 | `Timeout` | none |
 
-Without `Timeout`, only the context limits the wait. When `Timeout` is reached, the error matches `ErrWaitTimeout` with `errors.Is`, and the last state read, if any, is returned with it (it can be `nil`).
+Without `Timeout`, only the context limits the wait. A negative value expires at once. When `Timeout` is reached, the error matches `ErrWaitTimeout` with `errors.Is`, and the last state read, if any, is returned with it (it can be `nil`).
 
 ## Bulk requests and batches
 
 A bulk request and a batch are different things:
 
-- A **bulk request** submits 1 to 100 URLs that share the same options. Its `batch_id` groups the jobs, but it cannot be read with `GET /batch/{id}`: follow each returned job ID. The API can accept only part of the list: compare the returned total with the number of URLs you sent. `rejected_jobs` in the response then gives the refused positions, from 0. This version does not expose that field.
+- A **bulk request** submits 1 to 100 URLs that share the same options. Its `batch_id` groups the jobs, but it cannot be read with `GET /batch/{id}`: follow each returned job ID. The API can accept only part of the list: compare the returned total with the number of URLs you sent. `RejectedJobs` then gives the positions, from 0, of the items to submit again. It is empty when every item was accepted.
 - A **batch** is created by the API when the URL of a job is a playlist, a channel or a Spotify show. It has its own status and counters. A video link that also names a playlist (`watch?v=…&list=PL…`) counts as a playlist: every video is downloaded, and each one is billed.
 
 | Batch status | Meaning |
@@ -223,9 +225,17 @@ Branch on the status and on the failure kind, not on the text of the error.
 
 The wait doubles at each attempt, with random jitter, up to the maximum. A `Retry-After` delay is respected; when it is longer than the maximum, the error is returned at once. The client also returns at once when the context would expire during the wait.
 
-Redirects are followed, up to 10. The API key is removed when a redirect leaves the original host. A response body is limited to 64 MiB.
+When the API accepted a creation but the answer was cut or could not be read, nothing is sent again. The error says that the job was created and its ID lost: find it with `ListJobs`.
 
-**Before you submit again after an error:** an error without a response does not prove that nothing was created. The API can keep creating jobs, for example for a long channel, after the client gave up. Look at `ListJobs` first, because a second submission is downloaded and billed too.
+When the answer to `CancelJob` or `DeleteJobFile` is lost, the next attempt can get a 400 because the first one worked. `CancelJob` then reads the job once and succeeds if it is `Cancelled`. `DeleteJobFile` returns the first failure, not the misleading 400.
+
+Redirects are followed, up to 9, only within the same origin (scheme, host and port), or from HTTP to HTTPS on the same host. Any other redirect, and one that would change the method of the request, is returned as an `*APIError` with its 3xx status. Nothing is sent to its target. A custom `http.Client` keeps its own `CheckRedirect` rule for the redirects that are allowed.
+
+A response body is limited to 64 MiB.
+
+**Before you submit again after an error:** an error without a response does not prove that nothing was created. The API can keep creating jobs, for example for a long channel, after the client gave up. Look at `ListJobs` first, because a second submission is downloaded and billed too. The jobs of a batch carry its batch ID.
+
+**Large playlists, channels and shows** can take minutes to list, and the API answers only once the list is complete. Use a client created with `WithTimeout(2*time.Minute)` for that call. Beyond about 2 minutes, a gateway can answer 5xx while the batch is still being created.
 
 The end of a wait does not stop the job: it continues on the server. [Cancelling a job](https://docs.tornadoapi.io/api-reference/jobs/cancel) while it downloads is billed for the data already downloaded.
 
@@ -296,18 +306,17 @@ if job.Status == tornado.StatusCompleted {
 Submit several URLs:
 
 ```go
-bulk, err := client.CreateBulkJobs(ctx, &tornado.BulkRequest{
-	Jobs: []tornado.BulkJob{
-		{URL: "https://www.youtube.com/watch?v=VIDEO_ID"},
-		{URL: "https://www.youtube.com/watch?v=VIDEO_ID_2", Filename: "second"},
-	},
-	Folder: "my-folder",
-})
+jobs := []tornado.BulkJob{
+	{URL: "https://www.youtube.com/watch?v=VIDEO_ID"},
+	{URL: "https://www.youtube.com/watch?v=VIDEO_ID_2", Filename: "second"},
+}
+bulk, err := client.CreateBulkJobs(ctx, &tornado.BulkRequest{Jobs: jobs, Folder: "my-folder"})
 if err != nil {
 	return err
 }
-if bulk.TotalJobs < 2 {
-	fmt.Println("some URLs were refused, accepted:", bulk.JobIDs)
+fmt.Println(bulk.JobIDs)
+for _, position := range bulk.RejectedJobs {
+	fmt.Println("submit again:", jobs[position].URL)
 }
 ```
 
@@ -337,11 +346,12 @@ func handle(w http.ResponseWriter, r *http.Request) {
 ## Development and tests
 
 ```bash
+gofmt -l .
 go vet ./...
-go test ./...
+go test -race ./...
 ```
 
-Tests use a local `httptest.Server` and never call the real API. `example_test.go` holds the compiled examples.
+Tests use a local `httptest.Server` and never call the real API. `example_test.go` holds the compiled examples. `models_test.go` compares the types with the fields of the API documentation (`testdata/documented_fields.json`). GitHub Actions runs these checks on Go 1.22 and on the latest version.
 
 | File | Content |
 |---|---|
@@ -355,4 +365,4 @@ Tests use a local `httptest.Server` and never call the real API. `example_test.g
 
 ## Publishing
 
-A Go module is published by its Git tag: `v0.1.0` is the current one. Change the constant `Version` in `client.go`, run the checks, then create the new tag. An existing tag must not be moved, because Go module proxies keep the first content they see. The repository contains no release automation.
+A Go module is published by its Git tag, such as `v0.1.1`. Change the constant `Version` in `client.go`, run the checks, then create the new tag. An existing tag must not be moved, because Go module proxies keep the first content they see. The repository contains no release automation.
