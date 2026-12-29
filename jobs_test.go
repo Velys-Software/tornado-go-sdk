@@ -223,18 +223,18 @@ func TestIDsAreEscapedAndRequired(t *testing.T) {
 	for name, fn := range map[string]func() error{
 		"GetJob":              func() error { _, err := c.GetJob(ctxT(t), ""); return err },
 		"CancelJob":           func() error { _, err := c.CancelJob(ctxT(t), " "); return err },
-		"RetryJob":            func() error { _, err := c.RetryJob(ctxT(t), ""); return err },
-		"DeleteJobFile":       func() error { _, err := c.DeleteJobFile(ctxT(t), "", nil); return err },
+		"RetryJob":            func() error { _, err := c.RetryJob(ctxT(t), "."); return err },
+		"DeleteJobFile":       func() error { _, err := c.DeleteJobFile(ctxT(t), "..", nil); return err },
 		"GetBatch":            func() error { _, err := c.GetBatch(ctxT(t), ""); return err },
 		"StartBatch":          func() error { _, err := c.StartBatch(ctxT(t), ""); return err },
 		"SpotifyShowHasVideo": func() error { _, err := c.SpotifyShowHasVideo(ctxT(t), ""); return err },
 	} {
 		if fn() == nil {
-			t.Errorf("%s accepted an empty ID", name)
+			t.Errorf("%s accepted an invalid ID", name)
 		}
 	}
 	if len(f.requests()) != 1 {
-		t.Fatalf("requests were sent for empty IDs: %d", len(f.requests()))
+		t.Fatalf("requests were sent for invalid IDs: %d", len(f.requests()))
 	}
 }
 
@@ -390,5 +390,16 @@ func TestWaitForJobStopsOnAPIError(t *testing.T) {
 	_, err := c.WaitForJob(ctxT(t), "missing", &WaitOptions{PollInterval: time.Millisecond})
 	if !IsNotFound(err) || len(f.requests()) != 1 {
 		t.Fatalf("got %v after %d requests", err, len(f.requests()))
+	}
+}
+
+func TestWaitForJobNegativeTimeoutIsElapsed(t *testing.T) {
+	_, c := newFakeAPI(t, jsonHandler(200, `{"id":"j1","url":"u","status":"Processing"}`))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	deadline := time.Now().Add(-time.Second)
+	_, err := c.WaitForJob(ctx, "j1", &WaitOptions{PollInterval: time.Millisecond, Timeout: time.Until(deadline)})
+	if !errors.Is(err, ErrWaitTimeout) {
+		t.Fatalf("an already elapsed timeout must not wait without limit, got %v", err)
 	}
 }

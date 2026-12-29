@@ -3,7 +3,10 @@ package tornado
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -225,6 +228,126 @@ func TestTransportErrorNotRetriedForJobCreation(t *testing.T) {
 	}
 	if len(f.requests()) != 1 {
 		t.Fatalf("%d requests, want 1", len(f.requests()))
+	}
+}
+
+// lostAnswers are the ways an attempt can reach the API and lose its answer.
+var lostAnswers = map[string]http.HandlerFunc{
+	"lost connection": func(w http.ResponseWriter, _ *http.Request) { panic(http.ErrAbortHandler) },
+	"cut 2xx body": func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		writeJSON(w, 200, `{"job_id":`)
+	},
+	"2xx body timeout": func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	},
+	"5xx": jsonHandler(504, `{"error":"Storage delete timed out"}`),
+}
+
+func TestConfirmedCreationIsNeverResent(t *testing.T) {
+	bodies := map[string]http.HandlerFunc{
+		"cut":     lostAnswers["cut 2xx body"],
+		"timeout": lostAnswers["2xx body timeout"],
+		"empty":   jsonHandler(201, ``),
+		"invalid": jsonHandler(201, `<html>`),
+	}
+	for _, name := range []string{"CreateJob", "CreateBulkJobs", "RetryJob"} {
+		for body, handler := range bodies {
+			f, c := newFakeAPI(t, handler, WithMaxRetries(5), WithTimeout(200*time.Millisecond))
+			err := everyCall[name](ctxT(t), c)
+			if n := len(f.requests()); n != 1 {
+				t.Errorf("%s, %s body: sent %d times", name, body, n)
+			}
+			if err == nil || !strings.Contains(err.Error(), "created, but its ID was lost") {
+				t.Errorf("%s, %s body: the error hides the creation: %v", name, body, err)
+			}
+			if body == "cut" && !errors.Is(err, io.ErrUnexpectedEOF) || body == "timeout" && !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("%s, %s body: the cause is lost: %v", name, body, err)
+			}
+		}
+	}
+}
+
+// refusedAfter answers the first DELETE with first and the next ones with 400,
+// as the API does once the first one took effect. GET reads a job in status.
+func refusedAfter(first http.HandlerFunc, status string) http.HandlerFunc {
+	var deletes atomic.Int32
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet:
+			writeJSON(w, 200, `{"id":"j1","url":"u","status":"`+status+`"}`)
+		case deletes.Add(1) == 1:
+			first(w, r)
+		default:
+			writeJSON(w, 400, `{"error":"refused"}`)
+		}
+	}
+}
+
+func TestCancelResentAfterALostAnswer(t *testing.T) {
+	for name, first := range lostAnswers {
+		f, c := newFakeAPI(t, refusedAfter(first, "Cancelled"), WithTimeout(200*time.Millisecond))
+		resp, err := c.CancelJob(ctxT(t), "j1")
+		if err != nil || resp.JobID != "j1" || resp.Status != "cancelled" {
+			t.Errorf("%s: a cancelled job is reported as %+v, %v", name, resp, err)
+		}
+		if n := len(f.requests()); n != 3 {
+			t.Errorf("%s: %d requests, want 2 DELETE and 1 GET", name, n)
+		}
+
+		_, c = newFakeAPI(t, refusedAfter(first, "Completed"), WithTimeout(200*time.Millisecond))
+		if _, err := c.CancelJob(ctxT(t), "j1"); err == nil || asAPIError(t, err).StatusCode != 400 {
+			t.Errorf("%s: a completed job is reported as %v, want the 400", name, err)
+		}
+	}
+}
+
+func TestDeleteFileResentAfterALostAnswer(t *testing.T) {
+	for name, first := range lostAnswers {
+		_, c := newFakeAPI(t, refusedAfter(first, "Completed"), WithTimeout(200*time.Millisecond))
+		_, err := c.DeleteJobFile(ctxT(t), "j1", nil)
+		if err == nil || hasStatus(err, 400) {
+			t.Errorf("%s: got %v, want the first failure", name, err)
+		}
+		if name == "5xx" && !hasStatus(err, 504) {
+			t.Errorf("%s: got %v, want the 504", name, err)
+		}
+	}
+}
+
+// A 400 is the plain answer when no earlier attempt can have taken effect.
+func TestRefusalWithoutALostAnswerIsReturned(t *testing.T) {
+	firsts := map[string]http.HandlerFunc{
+		"first attempt":       jsonHandler(400, `{"error":"refused"}`),
+		"after a 429":         jsonHandler(429, `{"error":"rate_limit_exceeded"}`),
+		"after a failed dial": nil,
+	}
+	for _, name := range []string{"CancelJob", "DeleteJobFile"} {
+		for when, first := range firsts {
+			var opts []Option
+			if first == nil {
+				first = jsonHandler(400, `{"error":"refused"}`)
+				var n atomic.Int32
+				opts = append(opts, WithHTTPClient(&http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+					if n.Add(1) == 1 {
+						return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+					}
+					return http.DefaultTransport.RoundTrip(r)
+				})}))
+			}
+			f, c := newFakeAPI(t, refusedAfter(first, "Cancelled"), opts...)
+			err := everyCall[name](ctxT(t), c)
+			if !hasStatus(err, 400) {
+				t.Errorf("%s, %s: got %v, want the 400", name, when, err)
+			}
+			for _, r := range f.requests() {
+				if r.Method == http.MethodGet {
+					t.Errorf("%s, %s: the job was read for nothing", name, when)
+				}
+			}
+		}
 	}
 }
 

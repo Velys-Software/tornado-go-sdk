@@ -18,21 +18,21 @@ Relevés sur `main` le 2026-12-05. Univers : `live` actif, `leftover` résiduel,
 
 | Concept | Ce que c'est | Univers | Source |
 |---|---|---|---|
-| client | Point d'entrée : clé API, URL de base, délais | live | `client.go:43`, `:98` |
-| client-options | Options de construction (URL, délai, nouvelles tentatives) | live | `client.go:61`, `:80`, `:90` |
-| create-job | Création d'un job et ses options (format, résolution, découpe, live, destination) | live | `jobs.go:22`, `models.go:140` |
-| job | Job renvoyé par l'API, avec son statut et ses fichiers | live | `models.go:276`, `jobs.go:35` |
+| client | Point d'entrée : clé API, URL de base, délais | live | `client.go:44`, `:100` |
+| client-options | Options de construction (URL, délai, nouvelles tentatives) | live | `client.go:62`, `:82`, `:92` |
+| create-job | Création d'un job et ses options (format, résolution, découpe, live, destination) | live | `jobs.go:25`, `models.go:141` |
+| job | Job renvoyé par l'API, avec son statut et ses fichiers | live | `models.go:301`, `jobs.go:38` |
 | job-status | Statuts d'un job et statuts terminaux | live | `models.go:10` |
-| wait | Attente d'un job ou d'un lot jusqu'à un statut terminal | live | `jobs.go:127`, `:155`, `batch.go:82` |
-| bulk | Création de plusieurs jobs en une requête | live | `batch.go:15`, `models.go:442` |
-| batch | Lot : lecture, renommage, démarrage | live | `batch.go:31`, `:45`, `:65`, `models.go:489` |
+| wait | Attente d'un job ou d'un lot jusqu'à un statut terminal | live | `jobs.go:147`, `:175`, `batch.go:82` |
+| bulk | Création de plusieurs jobs en une requête | live | `batch.go:15`, `models.go:475` |
+| batch | Lot : lecture, renommage, démarrage | live | `batch.go:31`, `:45`, `:65`, `models.go:529` |
 | metadata | Métadonnées d'une URL, Short YouTube, vidéo d'émission Spotify | live | `metadata.go:15`, `:28`, `:42` |
-| usage | Consommation du compte | live | `metadata.go:55`, `models.go:576` |
-| storage | Destination de stockage portée par le job ou par le compte | live | `models.go:79`, `:99` |
+| usage | Consommation du compte | live | `metadata.go:55`, `models.go:616` |
+| storage | Destination de stockage portée par le job ou par le compte | live | `models.go:80`, `:100` |
 | errors | Hiérarchie des erreurs par statut HTTP | live | `errors.go:41`, `:85` |
-| retry | Nouvelles tentatives sur 429 et 5xx | live | `client.go:80`, `:90` |
-| secret | Clé masquée dans les journaux et l'affichage | live | `client.go:139` |
-| webhook | Vérification et lecture des webhooks | live | `webhook.go:39`, `:122`, `:250`, `:291` |
+| retry | Nouvelles tentatives sur 429 et 5xx | live | `client.go:82`, `:92` |
+| secret | Clé masquée dans les journaux et l'affichage | live | `client.go:141` |
+| webhook | Vérification et lecture des webhooks | live | `webhook.go:39`, `:122`, `:252`, `:293` |
 
 ## Règles
 

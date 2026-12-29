@@ -59,6 +59,7 @@ const (
 	FailureAccountTerminated = "account_terminated"
 	FailureLiveUpcoming      = "live_upcoming"
 	FailureSignInRequired    = "sign_in_required"
+	FailureClipOutOfRange    = "clip_out_of_range"
 
 	// Storage destination refusals (status Failed).
 	FailureDestinationPermission  = "destination_permission"
@@ -229,6 +230,10 @@ type CreateJobResponse struct {
 	VideoJobs   []string `json:"video_jobs,omitempty"`
 	ChannelID   string   `json:"channel_id,omitempty"`
 	PlaylistID  string   `json:"playlist_id,omitempty"`
+
+	// ReencodingNotice is set when the account cannot use the requested
+	// conversion: the source codecs will be delivered.
+	ReencodingNotice string `json:"reencoding_notice,omitempty"`
 }
 
 // IsBatch reports whether the request created a batch instead of one job.
@@ -250,7 +255,8 @@ func (r *CreateJobResponse) JobIDs() []string {
 type Failure struct {
 	Kind    string `json:"kind"`
 	Message string `json:"message"`
-	// DetectedBy: precheck, native, destination or worker.
+	// DetectedBy is the stage that found the failure, for example precheck,
+	// destination or worker.
 	DetectedBy string `json:"detected_by,omitempty"`
 	// AllowedCountries and BlockedCountries are ISO codes (geo_blocked only).
 	AllowedCountries []string `json:"allowed_countries,omitempty"`
@@ -267,6 +273,25 @@ type ClipFile struct {
 	S3Key     string `json:"s3_key"`
 	S3URL     string `json:"s3_url"`
 	FileSize  int64  `json:"file_size"`
+}
+
+// ContentNotice tells that a delivered file does not start at the beginning of
+// the video, because the first part of a live replay could not be retrieved.
+type ContentNotice struct {
+	// Code is "beginning_unavailable".
+	Code string `json:"code"`
+	// Message is a sentence for humans; read the other fields instead.
+	Message string `json:"message"`
+	// EstimatedStartSeconds is the estimated position in the video at which the
+	// file starts.
+	EstimatedStartSeconds float64 `json:"estimated_start_seconds"`
+	// FirstServedSegment is the number of the first segment the source served.
+	FirstServedSegment int64 `json:"first_served_segment"`
+	// DeliveredSeconds (measured duration of the file) and SourceDurationSeconds
+	// (duration announced by the source) are set only when the source serves
+	// just the end of a live replay it has not finished processing.
+	DeliveredSeconds      float64 `json:"delivered_seconds,omitempty"`
+	SourceDurationSeconds int64   `json:"source_duration_seconds,omitempty"`
 }
 
 // Job is a job as returned by GET /jobs/{id} and GET /jobs. Fields the API
@@ -297,6 +322,9 @@ type Job struct {
 	// ReencodingNotice is informational: a requested conversion was not
 	// applied and the file was delivered with its source codecs.
 	ReencodingNotice string `json:"reencoding_notice,omitempty"`
+	// ContentNotice is set on a completed job whose file lacks the beginning
+	// of the video.
+	ContentNotice *ContentNotice `json:"content_notice,omitempty"`
 
 	Title       string `json:"title,omitempty"`
 	Description string `json:"description,omitempty"`
@@ -310,6 +338,8 @@ type Job struct {
 	NativeAudioCodec string `json:"native_audio_codec,omitempty"`
 	DownloadStrategy string `json:"download_strategy,omitempty"`
 	WebhookStatus    string `json:"webhook_status,omitempty"`
+	WebhookAttempts  int    `json:"webhook_attempts,omitempty"`
+	WebhookLastError string `json:"webhook_last_error,omitempty"`
 
 	DownloadSpeedMbps    float64 `json:"download_speed_mbps,omitempty"`
 	UploadSpeedMbps      float64 `json:"upload_speed_mbps,omitempty"`
@@ -415,6 +445,9 @@ type RetryJobResponse struct {
 	JobID         string `json:"job_id"`
 	OriginalJobID string `json:"original_job_id"`
 	Message       string `json:"message"`
+	// ReencodingNotice is set when the account cannot use the requested
+	// conversion: the source codecs will be delivered.
+	ReencodingNotice string `json:"reencoding_notice,omitempty"`
 }
 
 // DeleteFileResponse is the response of DELETE /jobs/{id}/file.
@@ -470,6 +503,13 @@ type BulkResponse struct {
 	// not be enqueued.
 	TotalJobs int      `json:"total_jobs"`
 	JobIDs    []string `json:"job_ids"`
+	// RejectedJobs holds the positions in the submitted Jobs (from 0) of the
+	// items that could not be queued; submit them again. Empty when every
+	// item was accepted.
+	RejectedJobs []int `json:"rejected_jobs,omitempty"`
+	// ReencodingNotice is set when the account cannot use the requested
+	// conversion: the source codecs will be delivered.
+	ReencodingNotice string `json:"reencoding_notice,omitempty"`
 }
 
 // BatchStatus is the status of a playlist, channel or show batch.
