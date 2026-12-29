@@ -44,9 +44,9 @@ type APIError struct {
 	// Method and Path identify the request, for example "GET" and "/jobs/123".
 	Method string
 	Path   string
-	// Code is the "error" field of a JSON body: either a stable code such as
-	// "rate_limit_exceeded" or a sentence, depending on the check that
-	// refused the request.
+	// Code is the "error" field of a JSON body: a stable code such as
+	// "rate_limit_exceeded" or "key_paused" (list: docs api-reference/errors).
+	// Responses from before December 2026 could carry a sentence here.
 	Code string
 	// Message is the "message" field of a JSON body, or the plain-text body.
 	Message string
